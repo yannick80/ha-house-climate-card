@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-06
+
 ### Added
 
 - Rooms are grouped by the floors set up in Home Assistant, each with its
