@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- Rooms are grouped by the floors set up in Home Assistant, each with its
+  own status heading. The floor with the most urgent room comes first; areas
+  without a floor follow under *Other rooms*. With `only_issues`, a calm
+  floor shrinks to its heading.
+- Options `group_by_floor` (`auto` = from two floors on, `true`, `false`),
+  `floors` and `exclude_floors`. Also in the editor.
+
 ## 0.2.1 - 2026-11-27
 
 ### Fixed

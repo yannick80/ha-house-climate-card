@@ -479,6 +479,10 @@ test("invalid config is rejected, empty config is fine", () => {
   assert.throws(() => new Card().setConfig({ areas: 5 }), /must be a list/);
   assert.throws(() => new Card().setConfig({ thresholds: [1] }), /mapping/);
   assert.throws(() => new Card().setConfig({ outdoor: 5 }), /must be a list/);
+  assert.throws(() => new Card().setConfig({ floors: 5 }), /must be a list/);
+  assert.throws(() => new Card().setConfig({ exclude_floors: {} }), /must be a list/);
+  assert.throws(() => new Card().setConfig({ group_by_floor: "yes" }), /group_by_floor/);
+  assert.doesNotThrow(() => new Card().setConfig({ group_by_floor: "auto", floors: "og" }));
   assert.doesNotThrow(() => new Card().setConfig({ type: "custom:house-climate-card" }));
   assert.deepEqual({ ...Card.getStubConfig() }, {});
 });
@@ -488,6 +492,110 @@ test("grid and layout options", () => {
   const c = new Card();
   assert.equal(c.getGridOptions().columns, 12);
   assert.equal(c.getLayoutOptions().grid_columns, 4);
+});
+
+// ------------------------------------------------------------ floors
+
+// floors: { floor_id: [level, name] }, map: { area_id: floor_id }
+function withFloors(hass, floors, map) {
+  hass.floors = {};
+  for (const [id, [level, name]] of Object.entries(floors)) hass.floors[id] = { floor_id: id, name, level };
+  for (const [area, floor] of Object.entries(map)) if (hass.areas[area]) hass.areas[area].floor_id = floor;
+  return hass;
+}
+
+const FLOORS = { eg: [0, "Erdgeschoss"], og: [1, "Obergeschoss"], keller: [-1, "Keller"] };
+const FLOOR_MAP = { wohnen: "eg", bad: "eg", kinder: "og", schlafen: "og", buero: "keller" };
+const FLOOR_HOUSE = { ...HOUSE, buero: { t: 18, h: 50, c: 650 } };
+
+test("floors: rooms are grouped, the floor with the most urgent room first", () => {
+  const ctx = loadCard();
+  const data = ctx.module.exports.analyse(withFloors(mkHass(FLOOR_HOUSE), FLOORS, FLOOR_MAP), {});
+  const floors = data.floors.map((f) => [f.id, f.name, f.level, f.rooms.map((r) => r.id)]);
+  assert.deepEqual(JSON.parse(JSON.stringify(floors)), [
+    ["og", "Obergeschoss", "warn", ["kinder", "schlafen"]],
+    ["eg", "Erdgeschoss", "warn", ["bad", "wohnen"]],
+    ["keller", "Keller", "good", ["buero"]],
+  ]);
+  assert.equal(data.floors[0].air.length, 2);
+});
+
+test("floors: same urgency, the higher CO₂ and then the upper floor go first", () => {
+  const ctx = loadCard();
+  const hass = withFloors(mkHass({ wohnen: { c: 600 }, kinder: { c: 600 }, buero: { c: 700 } }), FLOORS, FLOOR_MAP);
+  const data = ctx.module.exports.analyse(hass, {});
+  assert.deepEqual([...data.floors.map((f) => f.id)], ["keller", "og", "eg"]);
+});
+
+test("floors: areas without a floor come last as other rooms", () => {
+  const ctx = loadCard();
+  const hass = withFloors(mkHass(FLOOR_HOUSE), FLOORS, { wohnen: "eg", kinder: "og" });
+  hass.areas.bad.floor_id = "gone"; // unknown floor counts as none
+  const data = ctx.module.exports.analyse(hass, {});
+  const last = data.floors[data.floors.length - 1];
+  assert.equal(last.id, null);
+  assert.deepEqual([...last.rooms.map((r) => r.id)], ["schlafen", "bad", "buero"]);
+});
+
+test("floors: auto groups from two floors on, true from one, false never", () => {
+  const ctx = loadCard();
+  const one = withFloors(mkHass(FLOOR_HOUSE), FLOORS, { wohnen: "eg" });
+  assert.equal(ctx.module.exports.analyse(one, {}).floors, undefined);
+  assert.equal(ctx.module.exports.analyse(one, { group_by_floor: "auto" }).floors, undefined);
+  assert.equal(ctx.module.exports.analyse(one, { group_by_floor: true }).floors.length, 2);
+  const two = withFloors(mkHass(FLOOR_HOUSE), FLOORS, FLOOR_MAP);
+  assert.equal(ctx.module.exports.analyse(two, { group_by_floor: false }).floors, undefined);
+});
+
+test("floors: without hass.floors (older Home Assistant) the list stays flat", () => {
+  const ctx = loadCard();
+  const hass = withFloors(mkHass(FLOOR_HOUSE), FLOORS, FLOOR_MAP);
+  delete hass.floors;
+  assert.equal(ctx.module.exports.analyse(hass, { group_by_floor: true }).floors, undefined);
+});
+
+test("floors option restricts and orders, exclude_floors hides", () => {
+  const ctx = loadCard();
+  const hass = withFloors(mkHass(FLOOR_HOUSE), FLOORS, FLOOR_MAP);
+  const only = ctx.module.exports.analyse(hass, { floors: ["keller", "eg"] });
+  assert.deepEqual([...only.rooms.map((r) => r.id)].sort(), ["bad", "buero", "wohnen"]);
+  assert.deepEqual([...only.floors.map((f) => f.id)], ["keller", "eg"], "list order, not urgency");
+  const single = ctx.module.exports.analyse(hass, { floors: "og" });
+  assert.deepEqual([...single.rooms.map((r) => r.id)], ["kinder", "schlafen"]);
+  assert.equal(single.floors, undefined, "one floor needs no headings");
+  const hidden = ctx.module.exports.analyse(hass, { exclude_floors: ["keller"] });
+  assert.ok(!hidden.rooms.some((r) => r.id === "buero"));
+});
+
+test("floors: an outdoor area on a floor still gives the outdoor values", () => {
+  const ctx = loadCard();
+  const hass = withFloors(mkHass(FLOOR_HOUSE), FLOORS, { ...FLOOR_MAP, garten: "eg" });
+  const data = ctx.module.exports.analyse(hass, { floors: ["og"] });
+  assert.equal(data.outdoor.temperature, 4.2);
+  assert.ok(!data.floors || !data.floors.some((f) => f.rooms.some((r) => r.id === "garten")));
+});
+
+test("floors: headings with their own status above the rooms", () => {
+  const r = render(loadCard(), {}, withFloors(mkHass(FLOOR_HOUSE), FLOORS, FLOOR_MAP));
+  const heads = r.root.querySelectorAll(".floor").map((e) => [e.querySelector(".floor-name").textContent, e.querySelector(".floor-status").textContent]);
+  assert.deepEqual(heads, [["Obergeschoss", "2 Räume lüften"], ["Erdgeschoss", "1 Raum lüften"], ["Keller", "Alles gut"]]);
+  assert.deepEqual(r.rooms, ["Kinderzimmer", "Schlafzimmer", "Bad", "Wohnzimmer", "Büro"]);
+  assert.equal(r.badge, "3 Räume lüften", "house badge unchanged");
+  const en = render(loadCard(), {}, withFloors(mkHass(FLOOR_HOUSE, { lang: "en" }), FLOORS, { wohnen: "eg", kinder: "og" }));
+  assert.deepEqual(en.root.querySelectorAll(".floor-name").map((e) => e.textContent), ["Obergeschoss", "Erdgeschoss", "Other rooms"]);
+});
+
+test("floors with only_issues: a calm floor shrinks to its heading", () => {
+  const r = render(loadCard(), { only_issues: true }, withFloors(mkHass(FLOOR_HOUSE), FLOORS, FLOOR_MAP));
+  assert.deepEqual(r.rooms, ["Kinderzimmer", "Schlafzimmer", "Bad"]);
+  assert.equal(r.root.querySelectorAll(".floor").length, 3);
+  assert.deepEqual(r.root.querySelectorAll(".rooms-rest").map((e) => e.textContent), ["1 weiterer Raum unauffällig"]);
+});
+
+test("floor names are set as text, never parsed as HTML", () => {
+  const hass = withFloors(mkHass(FLOOR_HOUSE), { ...FLOORS, og: [1, "<b>OG</b>"] }, FLOOR_MAP);
+  const r = render(loadCard(), {}, hass);
+  assert.equal(r.root.querySelector(".floor-name").textContent, "<b>OG</b>");
 });
 
 // ------------------------------------------------------------ trend
@@ -543,4 +651,20 @@ test("editor works without ha-form and drops empty values", () => {
   ed._onFormValue({ title: "", areas: [], outdoor: [], show_trend: true, auto_exclude: true, only_issues: false, exclude_areas: ["bad"] });
   const cfg = ed.dispatched.pop().detail.config;
   assert.deepEqual({ ...cfg }, { exclude_areas: ["bad"] });
+});
+
+test("editor: group_by_floor is shown as a choice and stored as auto/true/false", () => {
+  const ctx = loadCard();
+  const Editor = ctx.customElements.get("house-climate-card-editor");
+  const ed = new Editor();
+  ed.setConfig({ group_by_floor: false });
+  ed.hass = mkHass({});
+  const field = ed._schema().find((s) => s.name === "group_by_floor");
+  assert.deepEqual([...field.selector.select.options.map((o) => o.value)], ["auto", "true", "false"]);
+  assert.equal(ed._formData().group_by_floor, "false");
+  ed._onFormValue({ group_by_floor: "true", floors: [], exclude_floors: ["keller"] });
+  assert.deepEqual({ ...ed.dispatched.pop().detail.config }, { group_by_floor: true, exclude_floors: ["keller"] });
+  ed._onFormValue({ group_by_floor: "auto" });
+  assert.deepEqual({ ...ed.dispatched.pop().detail.config }, { exclude_floors: ["keller"] });
+  assert.ok(ed._schema().some((s) => s.name === "floors" && s.selector.floor.multiple));
 });
