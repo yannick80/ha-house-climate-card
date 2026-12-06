@@ -49,11 +49,16 @@ README.md, CHANGELOG.md, LICENSE
   found via `hass.entities` + `hass.devices` areas and the state's
   `device_class`, never by entity ID patterns. Diagnostic and hidden
   entities are skipped. Zero config must keep working.
-- All logic (`discover`, `analyse`, `trendFromHistory`, `absoluteHumidity`)
+- All logic (`discover`, `analyse`, `groupByFloor`, `trendFromHistory`, `absoluteHumidity`)
   is DOM-free and exported through the test hook.
+- Floors come from `hass.floors` + `hass.areas[].floor_id`. Without
+  `hass.floors` the list stays flat. Floors sort by urgency (level, CO₂,
+  then floor level); with `floors` set, by that list. `group_by_floor`
+  `auto` needs two floors with rooms, `true` one.
 - No silent empty card: without sensors the card shows a hint.
 - Editor: load `ha-form` via `loadCardHelpers()` before use; it drops empty
-  values and the default `show_trend: true` from the config.
+  values and the defaults `show_trend: true`, `group_by_floor: auto` from
+  the config (ha-form select values are strings, mapped to true/false).
 
 ## Tests
 

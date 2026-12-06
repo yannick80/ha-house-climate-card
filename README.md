@@ -37,6 +37,7 @@ A Home Assistant dashboard card that sums up the indoor climate of the whole hou
 [Installation](#installation) ·
 [Add the card](#add-the-card) ·
 [How sensors are found](#how-sensors-are-found) ·
+[Floors](#floors) ·
 [Options](#options) ·
 [Tips](#tips) ·
 [Troubleshooting & FAQ](#troubleshooting--faq) ·
@@ -49,6 +50,7 @@ A Home Assistant dashboard card that sums up the indoor climate of the whole hou
 
 - **The whole house in one card.** It shows at a glance whether everything is fine, and if not, where.
 - **Zero configuration.** Add the card and you're done. It uses your areas, not a list of entities you have to maintain. A new sensor in a room shows up on its own.
+- **Grouped by floor.** If you have set up floors in Home Assistant, the rooms are listed per floor, the most urgent floor first.
 - **Knows what isn't room air.** Heating flow and return, boilers, ovens, steam ovens, coffee machines, fridges and chip temperatures are left out automatically.
 - **Advice that's actually right.** The card compares *absolute* humidity inside and outside, so it knows that airing a damp bathroom on a muggy summer day makes it worse.
 - **CO₂ trend.** An arrow shows whether a room's CO₂ is rising or falling, taken from the recorder history.
@@ -66,7 +68,8 @@ A Home Assistant dashboard card that sums up the indoor climate of the whole hou
 | **Temperature** | The coldest and the warmest room, e.g. **19.6 – 22.8 °C**, with both rooms named below |
 | **Humidity** | The driest and the most humid room, on a bar that marks the comfort band (40–60 %) |
 | **Outside** | Temperature, relative and absolute humidity (g/m³) |
-| **Rooms** | All rooms, or with `only_issues: true` only those that need attention. Worst first. Each room shows temperature and humidity (highlighted outside the comfort band), and a CO₂ bar with value and trend arrow if it has a CO₂ sensor. |
+| **Floors** | With two or more floors set up in Home Assistant: a heading per floor with its own status (*Air 2 rooms*, *Check*, *All good*). The floor with the most urgent room comes first. |
+| **Rooms** | All rooms, or with `only_issues: true` only those that need attention. Worst first (within each floor). Each room shows temperature and humidity (highlighted outside the comfort band), and a CO₂ bar with value and trend arrow if it has a CO₂ sensor. |
 | **Hints** | Only when there is something to do (see below) |
 
 CO₂ colours follow the guide values of the German Environment Agency (Umweltbundesamt):
@@ -183,6 +186,35 @@ For the outdoor values, the card uses, in this order:
 3. the mean of all sensors in outdoor areas,
 4. the first `weather.*` entity.
 
+## Floors
+
+**The card uses the floors you already have in Home Assistant.** Nothing to set up in the card. To use them, create the floors and assign your areas:
+
+1. Go to **Settings** > **Areas, labels & zones** and select **Create floor**. Give it a name and a **level** (0 = ground floor, 1 = first floor, -1 = basement).
+2. Edit each area and choose its **Floor**, or drag the areas onto the floors in the area overview.
+
+As soon as rooms sit on two or more floors, the room list gets a heading per floor:
+
+- **Order:** the floor with the most urgent room first (worst status, then highest CO₂). With the same urgency, the upper floor comes first.
+- **Status:** each heading shows *Air 2 rooms*, *Check* or *All good* for its floor. The badge at the top still sums up the whole house.
+- **Areas without a floor** come last, under *Other rooms*.
+- **`only_issues: true`:** a floor without issues shrinks to its heading, so you still see it's fine.
+- **Outdoor areas** stay outdoor values, even if they are assigned to a floor.
+- Temperature and humidity ranges, hints and the CO₂ bar scale still cover every room shown.
+
+`group_by_floor: false` keeps the flat list. `group_by_floor: true` shows headings even with just one floor (areas without a floor then appear under *Other rooms*).
+
+**A card for one floor:**
+
+```yaml
+type: custom:house-climate-card
+title: Upstairs
+floors:
+  - first_floor
+```
+
+With a single floor there are no headings. In the visual editor you simply pick the floors. For YAML, **Developer tools** > **Template** lists your floor IDs with `{{ floors() }}`.
+
 ## Options
 
 All options are optional.
@@ -192,6 +224,9 @@ All options are optional.
 | `title` | *Indoor climate* / *Hausklima* | Card title |
 | `areas` | all areas | Only these area IDs, in this order |
 | `exclude_areas` | – | Area IDs to leave out, e.g. garage, cellar, server cabinet |
+| `group_by_floor` | `auto` | `auto`: group rooms by floor as soon as they sit on two or more floors; `true`: from one floor on; `false`: flat list. See [Floors](#floors) |
+| `floors` | all floors | Only rooms on these floor IDs, headings in this order. Ignored when `areas` is set |
+| `exclude_floors` | – | Floor IDs to leave out, e.g. attic. Ignored when `areas` is set |
 | `exclude_entities` | – | Sensors to leave out that the automatic filter misses |
 | `outdoor` | automatic | Outdoor sensors and/or one `weather.*` entity |
 | `outdoor_area` | automatic | Use only this area's sensors as outdoor values |
@@ -258,7 +293,7 @@ thresholds:
 - **Two sensors in one room disagree** (one near the window, one on the radiator): choose the right one in the area settings. The card then uses only that one, and so does Home Assistant's own area card.
 - **Notifications** ("air the bedroom") are a job for an automation on the CO₂ sensor, not for the card. For example, use a numeric state trigger above 1200 ppm for 10 minutes.
 - **Calmer card:** `only_issues: true` lists only the rooms where CO₂ or humidity is off, so on a good day the card is just the badge, the ranges and one line.
-- **Smaller card:** with `areas` you can make a second card for just one floor.
+- **Smaller card:** with `floors` you can make a second card for just one floor, and with `areas` for just a few rooms.
 
 ## Troubleshooting & FAQ
 

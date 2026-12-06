@@ -55,14 +55,17 @@
     en: { wohnen: "Living room", kinder: "Kids' room", schlafen: "Bedroom", buero: "Office", bad: "Bathroom", kueche: "Kitchen", garten: "Garden" },
   }[lang];
   const DC = { t: "temperature", h: "humidity", c: "carbon_dioxide" };
+  const FLOORS = { de: { og: "Obergeschoss", eg: "Erdgeschoss" }, en: { og: "Upstairs", eg: "Ground floor" } }[lang];
+  const FLOOR_OF = { kinder: "og", schlafen: "og", bad: "og", buero: "eg", wohnen: "eg", kueche: "eg", garten: "eg" };
 
   function hass(rooms) {
     const h = { locale: { language: lang }, language: lang, config: { unit_system: { temperature: "°C" } },
       areas: {}, devices: {}, entities: {}, states: {},
+      floors: { og: { floor_id: "og", name: FLOORS.og, level: 1 }, eg: { floor_id: "eg", name: FLOORS.eg, level: 0 } },
       callWS: async (msg) => Object.fromEntries(msg.entity_ids.map((id) => [id,
         [{ s: String({ "sensor.kinder_carbon_dioxide": 1300, "sensor.buero_carbon_dioxide": 1100 }[id] || h.states[id].state), lu: Date.now() / 1000 - 3600 }]])) };
     for (const [area, vals] of Object.entries(rooms)) {
-      h.areas[area] = { area_id: area, name: NAMES[area] };
+      h.areas[area] = { area_id: area, name: NAMES[area], floor_id: FLOOR_OF[area] };
       for (const [k, v] of Object.entries(vals)) {
         const id = `sensor.${area}_${DC[k]}`;
         h.devices["d_" + id] = { id: "d_" + id, area_id: area };

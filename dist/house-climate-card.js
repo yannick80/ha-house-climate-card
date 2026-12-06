@@ -6,7 +6,8 @@
  *
  * Plain custom element, no build step and no dependencies. Sensors are found
  * through the areas of the entity and device registry and their device_class,
- * so the card needs no configuration at all.
+ * so the card needs no configuration at all. Rooms are grouped by the floors
+ * set up in Home Assistant.
  */
 
 (function () {
@@ -69,6 +70,10 @@ const STRINGS = {
     rest_many: "{n} weitere Räume unauffällig",
     trend_up: "steigt",
     trend_down: "fällt",
+    floor_other: "Weitere Räume",
+    floor_fine: "Alles gut",
+    floor_air_one: "1 Raum lüften",
+    floor_air_many: "{n} Räume lüften",
     editor: {
       title: "Titel",
       areas: "Nur diese Bereiche (leer = alle)",
@@ -79,6 +84,12 @@ const STRINGS = {
       outdoor_area: "Außenbereich",
       show_trend: "CO₂-Trend anzeigen",
       only_issues: "Nur auffällige Räume anzeigen",
+      group_by_floor: "Nach Etagen gruppieren",
+      group_auto: "Automatisch (ab zwei Etagen)",
+      group_true: "Immer",
+      group_false: "Nie",
+      floors: "Nur diese Etagen (leer = alle)",
+      exclude_floors: "Etagen ausblenden",
     },
   },
   en: {
@@ -101,6 +112,10 @@ const STRINGS = {
     rest_many: "{n} more rooms are fine",
     trend_up: "rising",
     trend_down: "falling",
+    floor_other: "Other rooms",
+    floor_fine: "All good",
+    floor_air_one: "Air 1 room",
+    floor_air_many: "Air {n} rooms",
     editor: {
       title: "Title",
       areas: "Only these areas (empty = all)",
@@ -111,6 +126,12 @@ const STRINGS = {
       outdoor_area: "Outdoor area",
       show_trend: "Show CO₂ trend",
       only_issues: "Only show rooms that need attention",
+      group_by_floor: "Group by floor",
+      group_auto: "Automatic (two floors or more)",
+      group_true: "Always",
+      group_false: "Never",
+      floors: "Only these floors (empty = all)",
+      exclude_floors: "Hide floors",
     },
   },
 };
@@ -218,7 +239,7 @@ function isOutdoorArea(hass, areaId) {
 }
 
 // Groups all usable climate sensors by area. Returns
-// { rooms: [{ id, name, temperature: [ids], humidity: [ids], co2: [ids] }], outdoor: {...} }
+// { rooms: [{ id, name, floor, temperature: [ids], humidity: [ids], co2: [ids] }], outdoor: {...} }
 //
 // The temperature and humidity sensor chosen in the area settings
 // (temperature_entity_id / humidity_entity_id, HA 2024.11+) win; only areas
@@ -227,6 +248,8 @@ function discover(hass, config) {
   const only = list(config.areas);
   const hideAreas = new Set(list(config.exclude_areas));
   const hideEnts = new Set(list(config.exclude_entities));
+  const onlyFloors = list(config.floors);
+  const hideFloors = new Set(list(config.exclude_floors));
   const outdoorArea = config.outdoor_area;
   const areas = hass.areas || {};
   const found = {};
@@ -274,7 +297,17 @@ function discover(hass, config) {
     if (hideAreas.has(areaId) || (only.length && !listed)) continue;
     if (!f.temperature.length && !f.humidity.length && !f.co2.length) continue;
     const area = areas[areaId];
-    rooms.push({ id: areaId, name: (area && area.name) || areaId, temperature: f.temperature, humidity: f.humidity, co2: f.co2 });
+    const floor = (area && area.floor_id) || null;
+    // `floors` / `exclude_floors` only apply when no explicit `areas` list is set
+    if (!only.length && ((onlyFloors.length && onlyFloors.indexOf(floor) < 0) || hideFloors.has(floor))) continue;
+    rooms.push({
+      id: areaId,
+      name: (area && area.name) || areaId,
+      floor,
+      temperature: f.temperature,
+      humidity: f.humidity,
+      co2: f.co2,
+    });
   }
 
   if (only.length) rooms.sort((a, b) => only.indexOf(a.id) - only.indexOf(b.id));
@@ -308,6 +341,7 @@ function readRoom(hass, room, th) {
   return {
     id: room.id,
     name: room.name,
+    floor: room.floor,
     temperature: t,
     humidity: h,
     co2: c,
@@ -408,16 +442,11 @@ function analyse(hass, config, trends) {
 
   const overall = rooms.reduce((acc, r) => worst(acc, r.level), "none");
 
-  const sorted = rooms.slice().sort((a, b) => {
-    if (RANK[b.level] !== RANK[a.level]) return RANK[b.level] - RANK[a.level];
-    const cb = isFinite(b.co2) ? b.co2 : -1;
-    const ca = isFinite(a.co2) ? a.co2 : -1;
-    if (cb !== ca) return cb - ca;
-    return a.name.localeCompare(b.name);
-  });
+  const sorted = rooms.slice().sort(byUrgency);
 
   return {
     rooms: sorted,
+    floors: groupByFloor(hass, config, sorted, air),
     outdoor,
     temperature: range("temperature"),
     humidity: range("humidity"),
@@ -426,6 +455,62 @@ function analyse(hass, config, trends) {
     overall,
     thresholds: th,
   };
+}
+
+// Worst level first, then highest CO₂, then name
+function byUrgency(a, b) {
+  if (RANK[b.level] !== RANK[a.level]) return RANK[b.level] - RANK[a.level];
+  const cb = isFinite(b.co2) ? b.co2 : -1;
+  const ca = isFinite(a.co2) ? a.co2 : -1;
+  if (cb !== ca) return cb - ca;
+  return a.name.localeCompare(b.name);
+}
+
+// Rooms grouped by the floors of the area registry, or undefined for a flat
+// list. Floors with the most urgent room come first (with `floors` set: in
+// that order); areas without a known floor follow as one group (id null).
+// `group_by_floor`: "auto" (default) groups from two floors on, true from
+// one, false never. Without hass.floors (older HA) the list stays flat.
+function groupByFloor(hass, config, rooms, air) {
+  const mode = config.group_by_floor === undefined ? "auto" : config.group_by_floor;
+  const known = hass.floors;
+  if (mode === false || !known) return undefined;
+  const groups = {};
+  const order = [];
+  for (const r of rooms) {
+    const id = r.floor && known[r.floor] ? r.floor : null;
+    if (!groups[id]) {
+      const f = id ? known[id] : undefined;
+      groups[id] = {
+        id,
+        name: f ? f.name || id : "",
+        floorLevel: f && isFinite(f.level) ? Number(f.level) : 0,
+        rooms: [],
+        level: "none",
+        air: [],
+      };
+      order.push(id);
+    }
+    const g = groups[id];
+    g.rooms.push(r);
+    g.level = worst(g.level, r.level);
+    if (air.indexOf(r) >= 0) g.air.push(r);
+  }
+  const floors = order.filter((id) => id !== null).map((id) => groups[id]);
+  if (floors.length < (mode === true ? 1 : 2)) return undefined;
+
+  const only = list(config.floors);
+  const topCo2 = (g) => max(g.rooms.map((r) => r.co2));
+  const num = (v) => (isFinite(v) ? v : -1);
+  floors.sort((a, b) => {
+    if (only.length) return only.indexOf(a.id) - only.indexOf(b.id);
+    if (RANK[b.level] !== RANK[a.level]) return RANK[b.level] - RANK[a.level];
+    if (num(topCo2(b)) !== num(topCo2(a))) return num(topCo2(b)) - num(topCo2(a));
+    if (b.floorLevel !== a.floorLevel) return b.floorLevel - a.floorLevel;
+    return a.name.localeCompare(b.name);
+  });
+  if (groups[null]) floors.push(groups[null]);
+  return floors;
 }
 
 // CO₂ change over the trend window, from the recorder history
@@ -500,6 +585,15 @@ const STYLE = `
   .ppm { flex: 0 0 74px; text-align: right; font-size: 13px; color: var(--primary-text-color); white-space: nowrap; }
   .ppm ha-icon { --mdc-icon-size: 14px; color: var(--secondary-text-color); margin-left: 2px; vertical-align: -1px; }
   .no-co2 { flex: 1 1 auto; }
+  .floor { display: flex; align-items: baseline; justify-content: space-between; margin: 10px 0 2px;
+    padding-top: 6px; border-top: 1px solid var(--divider-color, rgba(127,127,127,0.25)); }
+  .floor-name { font-size: 12px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase;
+    color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .floor-status { font-size: 12px; color: var(--secondary-text-color); white-space: nowrap; margin-left: 8px; }
+  .floor-status.good { color: var(--hc-good); }
+  .floor-status.warn { color: var(--hc-warn); }
+  .floor-status.bad { color: var(--hc-bad); }
+  .rooms-label + .floor { margin-top: 2px; }
   .rooms-rest { font-size: 12px; color: var(--secondary-text-color); padding: 4px 0 2px; }
   .hints { border-top: 1px solid var(--divider-color, rgba(127,127,127,0.25)); margin-top: 8px; padding-top: 8px; }
   .hint { display: flex; align-items: flex-start; font-size: 13px; line-height: 1.45; color: var(--secondary-text-color); padding: 2px 0; }
@@ -537,10 +631,14 @@ class HouseClimateCard extends HTMLElement {
   setConfig(config) {
     if (config === null || config === undefined) config = {};
     if (typeof config !== "object") throw new Error("Invalid configuration");
-    for (const k of ["areas", "exclude_areas", "exclude_entities", "outdoor"]) {
+    for (const k of ["areas", "exclude_areas", "exclude_entities", "outdoor", "floors", "exclude_floors"]) {
       if (config[k] !== undefined && typeof config[k] !== "string" && !Array.isArray(config[k])) {
         throw new Error(`'${k}' must be a list`);
       }
+    }
+    const g = config.group_by_floor;
+    if (g !== undefined && g !== true && g !== false && g !== "auto") {
+      throw new Error("'group_by_floor' must be auto, true or false");
     }
     if (config.thresholds !== undefined && (typeof config.thresholds !== "object" || Array.isArray(config.thresholds))) {
       throw new Error("'thresholds' must be a mapping");
@@ -598,6 +696,7 @@ class HouseClimateCard extends HTMLElement {
       langOf(this._hass),
       this._config,
       data.rooms.map((r) => [r.id, r.name, r.temperature, r.humidity, r.co2, r.trend, r.level]),
+      data.floors && data.floors.map((f) => [f.id, f.name, f.rooms.map((r) => r.id)]),
       data.outdoor && [data.outdoor.temperature, data.outdoor.humidity],
       this._unit(),
     ]);
@@ -715,17 +814,25 @@ class HouseClimateCard extends HTMLElement {
     }
 
     // rooms; with only_issues just those with CO₂ or humidity outside the limits
-    const shown = this._config.only_issues
-      ? data.rooms.filter((r) => r.level === "warn" || r.level === "bad")
-      : data.rooms;
+    const pick = (rooms) => (this._config.only_issues ? rooms.filter((r) => r.level === "warn" || r.level === "bad") : rooms);
+    const shown = pick(data.rooms);
+    // one scale for the whole card, so bars compare across floors
+    const scaleMax = Math.max(th.co2[1] * 1.25, max(shown.map((r) => r.co2)));
     if (shown.length) {
       const hasCo2 = shown.some((r) => isFinite(r.co2));
       card.appendChild(el("div", "rooms-label", hasCo2 ? `${t.co2} · ppm` : ""));
-      const scaleMax = Math.max(th.co2[1] * 1.25, max(shown.map((r) => r.co2)));
-      for (const r of shown) card.appendChild(this._room(r, t, scaleMax));
     }
-    const rest = data.rooms.length - shown.length;
-    if (rest) card.appendChild(el("div", "rooms-rest", fmt(rest === 1 ? t.rest_one : t.rest_many, { n: rest })));
+    const groups = data.floors || [{ rooms: data.rooms }];
+    for (const g of groups) {
+      if (data.floors) card.appendChild(this._floorHead(g, t));
+      const list = pick(g.rooms);
+      for (const r of list) card.appendChild(this._room(r, t, scaleMax));
+      const rest = g.rooms.length - list.length;
+      // a calm floor shrinks to its heading
+      if (rest && (list.length || !data.floors)) {
+        card.appendChild(el("div", "rooms-rest", fmt(rest === 1 ? t.rest_one : t.rest_many, { n: rest })));
+      }
+    }
 
     // hints
     if (data.hints.length) {
@@ -752,6 +859,18 @@ class HouseClimateCard extends HTMLElement {
     tile.appendChild(el("div", "tile-sub", sub));
     tile.addEventListener("click", () => this._moreInfo(entity));
     return tile;
+  }
+
+  _floorHead(g, t) {
+    const head = el("div", "floor");
+    head.appendChild(el("div", "floor-name", g.id === null ? t.floor_other : g.name));
+    let status;
+    if (g.air.length) status = g.air.length === 1 ? t.floor_air_one : fmt(t.floor_air_many, { n: g.air.length });
+    else if (g.level === "warn" || g.level === "bad") status = t.check;
+    else status = t.floor_fine;
+    const level = g.air.length ? worst("warn", g.level) : g.level;
+    head.appendChild(el("div", `floor-status ${level}`, status));
+    return head;
   }
 
   _room(r, t, scaleMax) {
@@ -859,6 +978,17 @@ class HouseClimateCardEditor extends HTMLElement {
       { name: "areas", selector: { area: { multiple: true } } },
       { name: "exclude_areas", selector: { area: { multiple: true } } },
       {
+        name: "group_by_floor",
+        selector: {
+          select: {
+            mode: "dropdown",
+            options: ["auto", "true", "false"].map((v) => ({ value: v, label: strings(this._hass).editor[`group_${v}`] })),
+          },
+        },
+      },
+      { name: "floors", selector: { floor: { multiple: true } } },
+      { name: "exclude_floors", selector: { floor: { multiple: true } } },
+      {
         name: "exclude_entities",
         selector: {
           entity: {
@@ -906,8 +1036,18 @@ class HouseClimateCardEditor extends HTMLElement {
     }
     this._form.hass = this._hass;
     this._form.schema = this._schema();
-    const outdoor = list(this._config.outdoor);
-    this._form.data = { show_trend: true, auto_exclude: true, ...this._config, outdoor };
+    this._form.data = this._formData();
+  }
+
+  _formData() {
+    const g = this._config.group_by_floor;
+    return {
+      show_trend: true,
+      auto_exclude: true,
+      ...this._config,
+      outdoor: list(this._config.outdoor),
+      group_by_floor: g === true ? "true" : g === false ? "false" : "auto",
+    };
   }
 
   _onFormValue(value) {
@@ -919,6 +1059,9 @@ class HouseClimateCardEditor extends HTMLElement {
     if (config.show_trend === true) delete config.show_trend;
     if (config.auto_exclude === true) delete config.auto_exclude;
     if (config.only_issues === false) delete config.only_issues;
+    if (config.group_by_floor === "true") config.group_by_floor = true;
+    else if (config.group_by_floor === "false") config.group_by_floor = false;
+    else delete config.group_by_floor;
     this._config = config;
     this.dispatchEvent(new CustomEvent("config-changed", { detail: { config }, bubbles: true, composed: true }));
   }
@@ -950,6 +1093,7 @@ if (typeof module !== "undefined" && module && module.exports) {
     absoluteHumidity: absoluteHumidity,
     analyse: analyse,
     discover: discover,
+    groupByFloor: groupByFloor,
     technicalReason: technicalReason,
     trendFromHistory: trendFromHistory,
   };
