@@ -138,7 +138,7 @@ Tap a room, a tile or the outdoor line to open that sensor's history.
 2. Copy it to `config/www/house-climate-card.js` (the `www` folder next to `configuration.yaml`; create it if it does not exist).
 3. Go to **Settings** > **Dashboards**, select the three dots, then **Resources**.
    (No **Resources** entry? Turn on **Advanced mode** in your user profile first.)
-4. Select **Add resource**, enter `/local/house-climate-card.js?v=0.2.1`, choose **JavaScript module** and select **Create**.
+4. Select **Add resource**, enter `/local/house-climate-card.js?v=0.3.0`, choose **JavaScript module** and select **Create**.
    Raise the `?v=` number after each update so browsers load the new file.
 5. Reload the browser.
 <!-- ha-marketplace:exclude-end -->
